@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Plan A：30GB + Gmail Add On → 30GB + AI Ultra → AI Ultra。
+"""Plan A: 30GB + Gmail Add-On -> 30GB + AI Ultra -> AI Ultra.
 
-只构造 Billing 9.1.0 结算参数并拉起 Play 收银台，不自动点击购买。
+Constructs Billing 9.1.0 checkout parameters and launches the Play Store sheet
+without auto-confirming purchase.
 """
 
 import argparse
@@ -30,15 +31,15 @@ DEFAULT_BILLING_MODULE_SOURCE = str(
 
 
 class OfferSelectionError(ValueError):
-    """没有满足当前阶段条件的 Offer。"""
+    """No offer satisfies the current stage criteria."""
 
 
 class StateError(RuntimeError):
-    """订单状态或设备流程不满足继续执行的条件。"""
+    """Order state or device flow does not meet requirements to proceed."""
 
 
 class UserAborted(RuntimeError):
-    """用户没有确认收银台结果。"""
+    """User did not confirm the checkout result."""
 
 
 def _micros(value):
@@ -49,7 +50,7 @@ def _micros(value):
 
 
 def select_regular_offer(offers, product_id):
-    """选择单阶段普通付费 Offer，优先年付（P1Y）。"""
+    """Select a single-phase regular paid offer, preferring annual billing (P1Y)."""
     best = None
     for row in offers:
         if row.get("product") != product_id or not row.get("token"):
@@ -69,11 +70,11 @@ def select_regular_offer(offers, product_id):
             best = row
     if best is not None:
         return best
-    raise OfferSelectionError("%s 没有单阶段普通付费 P1M/P1Y Offer" % product_id)
+    raise OfferSelectionError("%s has no single-phase regular paid P1M/P1Y offer" % product_id)
 
 
 class StateStore:
-    """保存连续换购所需的最新 purchaseToken 和各商品 Offer token。"""
+    """Persist the latest purchaseToken and offer tokens across chained subscription updates."""
 
     VERSION = 1
 
@@ -97,7 +98,7 @@ class StateStore:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            raise StateError("无法读取订单状态：%s" % exc) from exc
+            raise StateError("Unable to read order state: %s" % exc) from exc
         valid = (
             isinstance(data, dict)
             and data.get("version") == self.VERSION
@@ -108,7 +109,7 @@ class StateStore:
             and isinstance(data.get("history"), list)
         )
         if not valid:
-            raise StateError("订单状态格式异常；请备份状态文件后从 initial 重新执行")
+            raise StateError("Invalid order state format; back up the state file and restart from initial")
         return data
 
     def save(self, state):
@@ -120,7 +121,7 @@ class StateStore:
     def record(self, purchase, offer_tokens, stage):
         token = purchase.get("purchaseToken") if purchase else ""
         if not token:
-            raise StateError("缺少最新 purchaseToken，停止后续阶段")
+            raise StateError("Missing latest purchaseToken; halting subsequent stages")
         state = self.load()
         state["latest_token"] = token
         state["products"] = list(purchase.get("products") or [])
@@ -140,11 +141,11 @@ class StateStore:
 
 
 def build_launch_message(stage, offers, state):
-    """生成固定 Plan A 阶段的 Frida launch 消息。"""
+    """Build the Frida launch payload for a fixed Plan A stage."""
     saved_tokens = state.get("offer_tokens") or {}
     old_token = "" if stage == STAGE_INITIAL else state.get("latest_token") or ""
     if stage != STAGE_INITIAL and not old_token:
-        raise StateError("没有上一阶段的 purchaseToken；请先完成前一阶段")
+        raise StateError("Missing purchaseToken from previous stage; complete the prior stage first")
 
     if stage == STAGE_INITIAL:
         items = [
@@ -154,7 +155,7 @@ def build_launch_message(stage, offers, state):
     elif stage == STAGE_ADD_ULTRA:
         base_token = saved_tokens.get(BASE_SKU)
         if not base_token:
-            raise StateError("缺少 30GB 原始 Offer token；请从 initial 重新执行")
+            raise StateError("Missing original 30GB offer token; restart from initial")
         items = [
             {"product": BASE_SKU, "offerToken": base_token, "keep": True},
             {
@@ -168,11 +169,12 @@ def build_launch_message(stage, offers, state):
     elif stage == STAGE_STRIP_BASE:
         ultra_token = saved_tokens.get(ULTRA_SKU)
         if not ultra_token:
-            raise StateError("缺少 Ultra 原始 Offer token；请从 add-ultra 重新执行")
-        # Ultra 已在订阅里，不能再「买」一次；用 KEEP_EXISTING 只保留 Ultra，其余项被移除
+            raise StateError("Missing original Ultra offer token; restart from add-ultra")
+        # Ultra is already in the subscription and cannot be purchased again;
+        # use KEEP_EXISTING to retain Ultra and strip other items
         items = [{"product": ULTRA_SKU, "offerToken": ultra_token, "keep": True}]
     else:
-        raise ValueError("不支持的下单阶段：%s" % stage)
+        raise ValueError("Unsupported checkout stage: %s" % stage)
 
     message = {
         "action": "launch",
@@ -184,7 +186,7 @@ def build_launch_message(stage, offers, state):
     return message
 
 
-FRIDA_JS = r'''// Plan A：Billing 9.1.0 Item 级替换，不自动确认购买。
+FRIDA_JS = r'''// Plan A: Billing 9.1.0 item-level replacement, without auto-confirming purchase.
 var dexLoader = null, ctxRef = null, clientRef = null;
 var pdMap = {}, replacementParamsClass = null, billingReady = false, pending = [];
 var KEEP_EXISTING = 6;
@@ -275,21 +277,21 @@ function queryProducts(products) {
 function launch(message) {
   S({ev: "launch_stage", detail: "begin"});
   L(dexLoader);
-  if (!replacementParamsClass) throw new Error("Plan A 需要 Billing 9.1.0 Item 级替换 API");
+  if (!replacementParamsClass) throw new Error("Plan A requires Billing 9.1.0 item-level replacement API");
   var PDP = Java.use("com.android.billingclient.api.BillingFlowParams$ProductDetailsParams");
   var BFP = Java.use("com.android.billingclient.api.BillingFlowParams");
   var list = Java.use("java.util.ArrayList").$new();
   for (var i = 0; i < message.items.length; i++) {
     var item = message.items[i];
     var pd = pdMap[item.product];
-    if (!pd) throw new Error("ProductDetails 未加载：" + item.product);
+    if (!pd) throw new Error("ProductDetails not loaded: " + item.product);
     var builder = PDP.newBuilder().setProductDetails(pd);
     if (item.keep) {
       var kept = replacementParamsClass.newBuilder()
         .setOldProductId(item.product).setReplacementMode(KEEP_EXISTING).build();
       builder = builder.setSubscriptionProductReplacementParams(kept);
     } else {
-      if (!item.offerToken) throw new Error("缺少 offerToken：" + item.product);
+      if (!item.offerToken) throw new Error("Missing offerToken: " + item.product);
       builder = builder.setOfferToken(item.offerToken);
       if (item.replaceFrom) {
         var replacement = replacementParamsClass.newBuilder()
@@ -309,7 +311,7 @@ function launch(message) {
   S({ev: "launch_stage", detail: "params_built", items: message.items.length});
   var params = flow.build();
   var activity = getActivity();
-  if (!activity) { S({ev: "error", where: "launch", message: "没有可用 Activity"}); return; }
+  if (!activity) { S({ev: "error", where: "launch", message: "No active Activity available"}); return; }
   L(null);
   var Handler = Java.use("android.os.Handler"), Looper = Java.use("android.os.Looper");
   var Runnable = Java.use("java.lang.Runnable");
@@ -418,7 +420,7 @@ function boot() {
               return;
             }
             if (!replacementParamsClass) {
-              S({ev: "error", where: "billingSetup", message: "未找到 Billing 9.1.0 Item 级替换 API"});
+              S({ev: "error", where: "billingSetup", message: "Billing 9.1.0 item-level replacement API not found"});
               return;
             }
             billingReady = true;
@@ -481,7 +483,7 @@ def select_stage_purchase(purchases, expected_products, previous_tokens=()):
 
 
 def select_deferred_strip_purchase(purchases, previous_token):
-    """接受仅 Ultra 新订单，或人工确认的到期移除 30GB 方案变更。"""
+    """Accept either an immediate Ultra-only order or a user-confirmed deferred 30GB removal plan change."""
     immediate = select_stage_purchase(purchases, {ULTRA_SKU}, previous_token)
     if immediate:
         return immediate
@@ -514,7 +516,7 @@ def library_row_to_purchase(raw):
 
 
 def query_library_purchases(device):
-    """直接读取 Play library.db，避开 Frida Purchase 回调的类加载/超时问题。"""
+    """Read Play Store library.db directly to avoid Frida Purchase callback classloader/timeout issues."""
     remote = "/data/local/tmp/plan_a_library_live.db"
     local = Path("multiline-ultra-report/library-live.db")
     local.parent.mkdir(parents=True, exist_ok=True)
@@ -557,7 +559,7 @@ def validate_stage_state(stage, state):
     previous_stage, expected_products = prerequisites[stage]
     if state.get("last_stage") != previous_stage or set(state.get("products") or []) != expected_products:
         raise StateError(
-            "状态与 %s 不匹配；请先完成 %s 并回查商品 %s" % (
+            "State does not match %s; complete %s first and verify products %s" % (
                 stage, previous_stage, sorted(expected_products),
             )
         )
@@ -582,9 +584,9 @@ class StageController:
         previous_tokens.add(message["oldToken"])
         launched = self.bridge.launch(message)
         if launched.get("code") != 0:
-            raise StateError("拉起收银台失败：%s" % launched.get("message", launched))
+            raise StateError("Failed to launch checkout: %s" % launched.get("message", launched))
         if not self.confirm(message):
-            raise UserAborted("未确认购买，流程停止")
+            raise UserAborted("Purchase not confirmed; workflow stopped")
 
         purchase = None
         for attempt in range(self.verify_retries):
@@ -600,7 +602,7 @@ class StageController:
                 break
             time.sleep(self.retry_delay)
         if not can_advance(launched, purchase):
-            raise StateError("没有回查到本阶段商品完全匹配的新订单；不继续下一阶段")
+            raise StateError("No new order matching expected stage products was verified; halting next stage")
 
         offer_tokens = {row["product"]: row["offerToken"] for row in message["items"]}
         self.store.record(purchase, offer_tokens, stage)
@@ -611,12 +613,12 @@ class StageController:
 
 
 def ensure_billing_module(device_module, remote_path, local_source):
-    """Billing 9.1.0 必须从明确的本地 APK 推送，禁止回退旧版。"""
+    """Billing 9.1.0 must be pushed from an explicit local APK; falling back to legacy versions is forbidden."""
     if not local_source:
-        raise StateError("必须提供 Billing 9.1.0 本地 APK")
+        raise StateError("A local Billing 9.1.0 APK must be provided")
     source = Path(local_source)
     if not source.is_file():
-        raise StateError("Billing 模块本地文件不存在：%s" % source)
+        raise StateError("Local Billing module file does not exist: %s" % source)
     device_module.sh("push", str(source), remote_path, timeout=120, check=True)
 
 
@@ -646,7 +648,7 @@ class FridaBridge:
         device.ensure_vending()
         pid = device.launch_app()
         if not pid:
-            raise StateError("Google One 进程启动失败")
+            raise StateError("Failed to launch Google One process")
         try:
             device.ensure_frida_server(self.frida_port)
             ensure_billing_module(device, self.billing_module, self.billing_module_source)
@@ -701,10 +703,10 @@ class FridaBridge:
         if event not in self.payloads and "error" not in self.payloads:
             waiter = self.events.setdefault(event, threading.Event())
             if not waiter.wait(self.timeout):
-                raise StateError("等待 Frida 事件超时：%s" % event)
+                raise StateError("Timed out waiting for Frida event: %s" % event)
         if "error" in self.payloads:
             error = self.payloads.pop("error")
-            raise StateError("%s：%s" % (error.get("where", "Frida"), error.get("message", error)))
+            raise StateError("%s: %s" % (error.get("where", "Frida"), error.get("message", error)))
         return self.payloads.get(event) or {}
 
     def query(self, products):
@@ -727,61 +729,61 @@ class FridaBridge:
 
     def verify(self):
         if not self.device:
-            raise StateError("设备连接尚未建立")
+            raise StateError("Device connection has not been established")
         return query_library_purchases(self.device)
 
 
 def print_offers(rows):
     for row in rows:
-        phases = " → ".join(
+        phases = " -> ".join(
             "%s/%s" % (phase.get("formatted"), phase.get("period"))
             for phase in row.get("phases", [])
         )
-        print("%s | %s | %s`n    TOKEN=%s" % (row.get("product"), row.get("id"), phases, row.get("token")))
+        print("%s | %s | %s\n    TOKEN: %s" % (row.get("product"), row.get("id"), phases, row.get("token")))
 
 
 def print_purchases(rows):
     if not rows:
-        print("没有查询到活跃订阅。")
+        print("No active subscriptions found.")
     for row in sorted(rows, key=lambda item: int(item.get("purchaseTime") or 0), reverse=True):
         token = row.get("purchaseToken") or ""
-        print("products=%s | token=%s… | time=%s | state=%s" % (
+        print("products=%s | token: %s... | time=%s | state=%s" % (
             ",".join(row.get("products") or []), token[:12], row.get("purchaseTime"), row.get("purchaseState"),
         ))
 
 
 def manual_confirm(message):
-    print("\n阶段：%s" % message["stage"])
+    print("\nStage: %s" % message["stage"])
     for row in message["items"]:
-        print("  %s %s" % ("[保留]" if row["keep"] else "[新增/替换]", row["product"]))
+        print("  %s %s" % ("[KEEP]" if row["keep"] else "[ADD/REPLACE]", row["product"]))
     if message["stage"] == STAGE_INITIAL:
-        print("第 1 步：请核对 30GB 与 Gmail Add On 的今日应付、各自优惠和后续总价。")
+        print("Step 1: Verify due today, individual discounts, and recurring total for 30GB and Gmail Add-On.")
     elif message["stage"] == STAGE_ADD_ULTRA:
-        print("第 2 步：请核对保留 30GB、替换 Gmail Add On 为 Ultra，以及 Ultra 立即生效、今日合计、首次合单扣款日期与后续总价。")
+        print("Step 2: Verify keeping 30GB, replacing Gmail Add-On with Ultra, immediate Ultra activation, due today, first combined billing date, and recurring total.")
     elif message["stage"] == STAGE_STRIP_BASE:
-        print("第 3 步：请核对移除 30GB 后只保留 Ultra，以及今日合计、后续价格和生效日期。完成后到 Play 订阅页核对下次付款仅 Ultra；当前周期可能仍显示组合方案。")
+        print("Step 3: Verify removing 30GB to keep Ultra only, due today, recurring price, and effective date. Afterward, verify on Play Subscriptions that next payment is Ultra only; current cycle may still display the bundle.")
     else:
-        raise StateError("未知确认阶段：%s" % message["stage"])
-    print("脚本不会点击订阅。完成购买且结果正确后，输入 y 回查；其他输入均停止。")
+        raise StateError("Unknown confirmation stage: %s" % message["stage"])
+    print("The script will not tap Subscribe automatically. After completing purchase and verifying the result, enter y to verify; any other input aborts.")
     try:
-        return input("确认回查？[y/N] ").strip().lower() in ("y", "yes")
+        return input("Confirm verification? [y/N] ").strip().lower() in ("y", "yes")
     except EOFError:
         return False
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Plan A：30GB+Gmail → 30GB+AI Ultra → AI Ultra（手动确认）"
+        description="Plan A: 30GB+Gmail -> 30GB+AI Ultra -> AI Ultra (manual confirmation)"
     )
     parser.add_argument("--stage", default=STAGE_INSPECT,
                         choices=[STAGE_INSPECT, STAGE_INITIAL, STAGE_ADD_ULTRA, STAGE_STRIP_BASE, STAGE_AUTO])
-    parser.add_argument("--state", default=DEFAULT_STATE_PATH, help="本地订单状态 JSON")
-    parser.add_argument("--timeout", type=int, default=90, help="每个 Frida 事件的等待秒数")
-    parser.add_argument("--frida-port", type=int, default=27042, help="本机转发后的 Frida 端口")
+    parser.add_argument("--state", default=DEFAULT_STATE_PATH, help="Local order state JSON path")
+    parser.add_argument("--timeout", type=int, default=90, help="Timeout in seconds per Frida event")
+    parser.add_argument("--frida-port", type=int, default=27042, help="Local forwarded Frida port")
     parser.add_argument("--billing-module", default=DEFAULT_BILLING_MODULE,
-                        help="设备上的 Billing 9.1.0 模块路径")
+                        help="Billing 9.1.0 module path on the device")
     parser.add_argument("--billing-module-source", default=DEFAULT_BILLING_MODULE_SOURCE,
-                        help="本地 Billing 9.1.0 APK")
+                        help="Local Billing 9.1.0 APK path")
     return parser.parse_args(argv)
 
 
@@ -814,16 +816,16 @@ def main(argv=None):
                 controller.run_auto()
             else:
                 controller.run(args.stage)
-            print("本阶段已回查并保存。状态文件：%s" % store.path.resolve())
+            print("Stage verified and saved. State file: %s" % store.path.resolve())
             return 0
     except UserAborted as exc:
-        print("已停止：%s" % exc)
+        print("Stopped: %s" % exc)
         return 2
     except (OfferSelectionError, StateError, RuntimeError) as exc:
-        print("错误：%s" % exc)
+        print("Error: %s" % exc)
         return 1
     except KeyboardInterrupt:
-        print("用户中断。")
+        print("Interrupted by user.")
         return 130
 
 
